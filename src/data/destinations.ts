@@ -3,6 +3,8 @@ import type { Category } from '../context/TripContext';
 import picksData from './picks.json';
 // 목적지 100곳 (이름, 지도 위치, Wikidata 에서 관광지를 받을 범위)
 import citiesData from './cities.json';
+// 여행 가이드 조사 장소: src/data/guide/ 에 조사 파일을 넣으면 바로 나온다
+import { buildGuide } from './guide';
 
 export interface PlacePick {
   name: string;
@@ -36,15 +38,18 @@ export interface Destination {
 
 const PICKS = picksData as Record<string, { areas: string[]; picks: PlacePick[] }>;
 type CityRow = { id: string; name: string; code: string; center: number[]; zoom: number; search: number[][]; aliases?: string[]; agoda?: number };
+const CITIES = citiesData as CityRow[];
+const GUIDE = buildGuide(CITIES, (id) => PICKS[CITIES.find((c) => c.id === id)?.name || '']?.picks || []);
 
-export const DESTINATIONS: Destination[] = (citiesData as CityRow[]).map((c) => ({
+export const DESTINATIONS: Destination[] = CITIES.map((c) => ({
   id: c.id,
   name: c.name,
   code: c.code,
   center: [c.center[0], c.center[1]],
   zoom: c.zoom,
-  areas: PICKS[c.name]?.areas || [],
-  picks: PICKS[c.name]?.picks || [],
+  // 직접 고른 추천 뒤에 여행 가이드 조사 장소 (지역별 관광지·식당·카페·쇼핑·호텔)
+  areas: (PICKS[c.name]?.areas || []).concat(GUIDE[c.id]?.areas || []),
+  picks: (PICKS[c.name]?.picks || []).concat(GUIDE[c.id]?.picks || []),
   aliases: c.aliases || [],
   agoda: c.agoda,
   search: c.search.map((x) => [x[0], x[1], x[2]] as [number, number, number])
@@ -54,6 +59,22 @@ export const DESTINATIONS: Destination[] = (citiesData as CityRow[]).map((c) => 
 const PLACE_FILES = import.meta.glob<{ picks: PlacePick[] }>('./places/*.json', { import: 'default' });
 const loaded = new Map<string, Promise<PlacePick[]>>();
 
+// 추천 장소와 관광지 파일에 같은 곳이 또 있는지: 이름(별칭 포함)이 같거나,
+// 150m 안에 있으면서 한 이름이 다른 이름의 절반 이상을 차지하며 품는다 (하이 롤러 = 하이 롤러 관람차).
+// 길이 차이가 크면 다른 곳으로 본다 (벨라지오 ≠ 벨라지오 파티세리)
+const samePlace = (a: PlacePick, b: PlacePick): boolean => {
+  const an = [a.name, ...(a.aliases || [])].map(norm);
+  const bn = [b.name, ...(b.aliases || [])].map(norm);
+  if (an.some((n) => bn.includes(n))) return true;
+  const dLat = (a.lat - b.lat) * 111320;
+  const dLng = (a.lng - b.lng) * 111320 * Math.cos((a.lat * Math.PI) / 180);
+  if (Math.hypot(dLat, dLng) > 150) return false;
+  const x = norm(a.name);
+  const y = norm(b.name);
+  const [short, long] = x.length < y.length ? [x, y] : [y, x];
+  return long.includes(short) && short.length * 2 >= long.length;
+};
+
 // 목적지의 전체 추천 장소: 직접 고른 추천 먼저, 그 뒤에 인지도순 관광지
 export const loadPicks = (dest: Destination): Promise<PlacePick[]> => {
   let p = loaded.get(dest.id);
@@ -61,7 +82,7 @@ export const loadPicks = (dest: Destination): Promise<PlacePick[]> => {
     const file = PLACE_FILES['./places/' + dest.id + '.json'];
     p = (file ? file().then((d) => d.picks) : Promise.resolve([] as PlacePick[]))
       .catch(() => [] as PlacePick[])
-      .then((more) => dest.picks.concat(more));
+      .then((more) => dest.picks.concat(more.filter((m) => !dest.picks.some((p) => samePlace(p, m)))));
     loaded.set(dest.id, p);
   }
   return p;

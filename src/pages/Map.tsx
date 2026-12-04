@@ -16,22 +16,29 @@ import PlaceDetail from '../components/PlaceDetail';
 import { tripBooking } from '../utils/booking';
 import TripTabs from '../components/TripTabs';
 
-// 마커끼리 이 픽셀 거리보다 가까우면 겹치지 않게 옆으로 펼친다
-const MARKER_GAP = 30;
+// 마커 기본 크기(가장 크게 확대했을 때). 고른 장소는 조금 더 크게
+const MARKER_SIZE = 24;
+const PICKED_SIZE = 32;
 // 목록에서 고른 장소 강조색
 const PICK_GREEN = '#7BD4A0';
 // 장소를 고르거나 현재 위치로 갈 때 이보다 멀리 축소돼 있으면 이만큼 확대한다
 const FOCUS_ZOOM = 16;
 
+// 줌에 따른 마커 배율: 15 이상은 그대로, 한 단계 축소할 때마다 9%씩 작게 (최소 55%)
+// 넓게 볼수록 마커가 작아져 지도를 덜 가리고 서로 덜 겹친다
+const markerScale = (zoom: number) => Math.max(0.55, Math.min(1, 1 - (15 - zoom) * 0.09));
+
 // 장소 번호 마커. 고른 장소는 초록색으로 크게
-const placeIcon = (p: Place, num: number, picked: boolean): L.DivIcon => {
+const placeIcon = (p: Place, num: number, picked: boolean, scale: number): L.DivIcon => {
   const [bg, fg] = CAT_COLORS[p.cat];
-  const size = picked ? 38 : 30;
+  const size = Math.round((picked ? PICKED_SIZE : MARKER_SIZE) * scale);
+  const font = Math.max(9, Math.round((picked ? 15 : 13) * scale));
+  const border = picked ? (scale < 0.75 ? 2 : 3) : scale < 0.75 ? 1.5 : 2;
   return L.divIcon({
     className: '',
     html: picked
-      ? `<div style="width:${size}px;height:${size}px;box-sizing:border-box;border:3px solid #14162B;border-radius:8px;background:${PICK_GREEN};color:#14162B;box-shadow:3px 3px 0 #14162B;display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:16px;font-weight:700;">${num}</div>`
-      : `<div style="width:${size}px;height:${size}px;box-sizing:border-box;border:2px solid #14162B;border-radius:6px;background:${bg};color:${fg};display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:14px;font-weight:500;">${num}</div>`,
+      ? `<div style="width:${size}px;height:${size}px;box-sizing:border-box;border:${border}px solid #14162B;border-radius:${Math.round(7 * scale)}px;background:${PICK_GREEN};color:#14162B;box-shadow:${border}px ${border}px 0 #14162B;display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:${font}px;font-weight:700;">${num}</div>`
+      : `<div style="width:${size}px;height:${size}px;box-sizing:border-box;border:${border}px solid #14162B;border-radius:${Math.round(5 * scale)}px;background:${bg};color:${fg};display:flex;align-items:center;justify-content:center;font-family:'DM Mono',monospace;font-size:${font}px;font-weight:500;">${num}</div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2]
   });
@@ -92,16 +99,23 @@ const MapPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname, location.search, activeTrip?.id]);
 
-  // 현재 줌에서 가까운 마커를 원형으로 펼쳐 번호가 가려지지 않게 한다 (경로선도 펼친 위치를 따라감)
+  // 현재 줌에 맞게 마커 크기를 바꾸고, 가까운 마커를 원형으로 펼쳐 번호가 가려지지 않게 한다 (경로선도 펼친 위치를 따라감)
   const spreadMarkers = (map: L.Map) => {
     const z = map.getZoom();
+    const scale = markerScale(z);
+    markersRef.current.forEach((m, k) => {
+      const mp = markerPlacesRef.current[k];
+      if (mp) m.setIcon(placeIcon(mp.place, mp.num, mp.place.id === pickedRef.current, scale));
+    });
+    // 마커끼리 이 픽셀 거리보다 가까우면 옆으로 펼친다 (마커 크기 + 여백)
+    const gap = MARKER_SIZE * scale + 4;
     const placed: L.Point[] = [];
     const shown = coordsRef.current.map((c, k) => {
       const base = map.project(c, z);
       let pt = base;
-      for (let n = 0; n < 18 && placed.some((p) => p.distanceTo(pt) < MARKER_GAP); n++) {
+      for (let n = 0; n < 18 && placed.some((p) => p.distanceTo(pt) < gap); n++) {
         const ang = (n % 6) * (Math.PI / 3);
-        const r = MARKER_GAP * (1 + Math.floor(n / 6));
+        const r = gap * (1 + Math.floor(n / 6));
         pt = base.add(L.point(Math.cos(ang) * r, Math.sin(ang) * r));
       }
       placed.push(pt);
@@ -134,7 +148,7 @@ const MapPage: React.FC = () => {
       // 위치 없는 장소가 끼어 있어도 목록과 같은 번호를 쓴다
       const num = places.indexOf(p) + 1;
       const picked = pickedRef.current === p.id;
-      markersRef.current.push(L.marker([p.lat, p.lng], { icon: placeIcon(p, num, picked), zIndexOffset: picked ? 500 : 0 }).addTo(map));
+      markersRef.current.push(L.marker([p.lat, p.lng], { icon: placeIcon(p, num, picked, markerScale(map.getZoom())), zIndexOffset: picked ? 500 : 0 }).addTo(map));
       markerPlacesRef.current.push({ place: p, num });
     });
 
@@ -194,11 +208,12 @@ const MapPage: React.FC = () => {
 
   // 고른 장소가 바뀌면 마커 색만 바꾼다 (지도 범위는 그대로)
   useEffect(() => {
+    const scale = markerScale(mapInstanceRef.current?.getZoom() ?? 15);
     markersRef.current.forEach((m, i) => {
       const mp = markerPlacesRef.current[i];
       if (!mp) return;
       const picked = mp.place.id === pickedId;
-      m.setIcon(placeIcon(mp.place, mp.num, picked));
+      m.setIcon(placeIcon(mp.place, mp.num, picked, scale));
       m.setZIndexOffset(picked ? 500 : 0);
     });
   }, [pickedId]);
